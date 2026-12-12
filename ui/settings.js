@@ -5,12 +5,16 @@
 
   const selectModel = document.getElementById("select-model");
   const selectEffort = document.getElementById("select-effort");
+  const toggleEphemeral = document.getElementById("toggle-ephemeral");
   const toggleClipboard = document.getElementById("toggle-clipboard");
   const btnThemeDark = document.getElementById("theme-dark");
   const btnThemeLight = document.getElementById("theme-light");
   const agyStatus = document.getElementById("agy-status");
   const btnAccount = document.getElementById("btn-account");
   const accountNotice = document.getElementById("account-notice");
+  const updateStatus = document.getElementById("update-status");
+  const btnUpdate = document.getElementById("btn-update");
+  const updateNotice = document.getElementById("update-notice");
   const saveBadge = document.getElementById("save-badge");
   const btnClose = document.getElementById("btn-close");
   const btnDone = document.getElementById("btn-done");
@@ -78,6 +82,7 @@
       effort: currentEffort,
       clipboardWatch: toggleClipboard.checked,
       textTheme: currentTheme,
+      ephemeral: toggleEphemeral.checked,
     });
     flashSaved();
   }
@@ -90,6 +95,10 @@
 
   selectEffort.addEventListener("change", async () => {
     currentEffort = selectEffort.value;
+    await persistAll();
+  });
+
+  toggleEphemeral.addEventListener("change", async () => {
     await persistAll();
   });
 
@@ -115,6 +124,27 @@
       accountNotice.textContent = res.message;
       accountNotice.classList.remove("hidden");
       accountNotice.classList.toggle("error", !res.ok);
+    }
+  });
+
+  btnUpdate.addEventListener("click", async () => {
+    btnUpdate.disabled = true;
+    btnUpdate.textContent = "Vérification…";
+    updateNotice.classList.add("hidden");
+    try {
+      const res = await invoke("check_update");
+      if (res && res.message) {
+        updateNotice.textContent = res.message;
+        updateNotice.classList.remove("hidden");
+        updateNotice.classList.toggle("error", !res.ok);
+      }
+    } catch {
+      updateNotice.textContent = "Erreur lors de la vérification.";
+      updateNotice.classList.remove("hidden");
+      updateNotice.classList.add("error");
+    } finally {
+      btnUpdate.disabled = false;
+      btnUpdate.textContent = "Mettre à jour";
     }
   });
 
@@ -149,6 +179,9 @@
       if (typeof p.clipboard_watch === "boolean") {
         toggleClipboard.checked = p.clipboard_watch;
       }
+      if (typeof p.ephemeral === "boolean") {
+        toggleEphemeral.checked = p.ephemeral;
+      }
       if (p.text_theme) {
         setThemeUI(p.text_theme);
       }
@@ -158,7 +191,11 @@
     if (state) {
       populateCatalogue(state.catalogue, state.family, state.effort);
       toggleClipboard.checked = !!state.clipboard_watch;
+      toggleEphemeral.checked = state.ephemeral !== false;
       setThemeUI(state.text_theme);
+      if (state.version) {
+        updateStatus.textContent = `Version actuelle : v${state.version}`;
+      }
       if (state.agy_installed) {
         agyStatus.textContent = "Installé et prêt";
       } else {

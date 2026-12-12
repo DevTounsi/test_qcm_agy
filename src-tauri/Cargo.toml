@@ -1,6 +1,6 @@
 [package]
 name = "qcm"
-version = "2.0.0"
+version = "3.1.0"
 description = "Mini assistant QCM discret via Antigravity CLI (agy)"
 authors = ["DevTounsi"]
 edition = "2021"

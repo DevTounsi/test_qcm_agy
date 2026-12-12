@@ -28,14 +28,14 @@
     }
 
     if (!answerText) {
-      invoke("set_overlay_size", { width: 44, height: 44 });
+      invoke("set_overlay_size", { width: 36, height: 36 });
       return;
     }
 
     requestAnimationFrame(() => {
       const rect = overlayEl.getBoundingClientRect();
-      const w = Math.max(44, Math.min(420, Math.ceil(rect.width) + 6));
-      const h = Math.max(44, Math.min(260, Math.ceil(rect.height) + 4));
+      const w = Math.max(36, Math.min(420, Math.ceil(rect.width) + 6));
+      const h = Math.max(36, Math.min(260, Math.ceil(rect.height) + 4));
       invoke("set_overlay_size", { width: w, height: h });
     });
   }

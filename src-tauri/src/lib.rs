@@ -1,9 +1,10 @@
 mod qcm_core;
 
 use qcm_core::{
-    ask_agy_image, ask_agy_text, capture_fullscreen, clipboard_sequence_number, default_catalogue,
-    find_agy, find_family_and_effort, list_agy_models, load_config, open_agy_login,
-    read_clipboard_content, save_config, AppConfig, Catalogue, ClipboardContent,
+    ask_agy_image, ask_agy_text, capture_fullscreen, check_and_install_update,
+    clipboard_sequence_number, default_catalogue, find_agy, find_family_and_effort,
+    list_agy_models, load_config, open_agy_login, read_clipboard_content, save_config, AppConfig,
+    Catalogue, ClipboardContent, UpdateResult, APP_VERSION,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -51,6 +52,7 @@ struct SettingsPayload {
     model: String,
     clipboard_watch: bool,
     text_theme: String,
+    ephemeral: bool,
 }
 
 #[derive(Serialize)]
@@ -61,7 +63,9 @@ struct InitialState {
     model: String,
     clipboard_watch: bool,
     text_theme: String,
+    ephemeral: bool,
     agy_installed: bool,
+    version: String,
 }
 
 #[derive(Serialize)]
@@ -76,6 +80,7 @@ struct AppState {
     effort: Mutex<String>,
     clipboard_watch: AtomicBool,
     text_theme: Mutex<String>,
+    ephemeral: AtomicBool,
     overlay_visible: AtomicBool,
     busy: AtomicBool,
     queued: AtomicUsize,
@@ -100,6 +105,7 @@ impl AppState {
             effort: self.effort.lock().unwrap().clone(),
             clipboard_watch: self.clipboard_watch.load(Ordering::Relaxed),
             text_theme: self.text_theme.lock().unwrap().clone(),
+            ephemeral: self.ephemeral.load(Ordering::Relaxed),
         };
         save_config(&cfg);
     }
@@ -115,6 +121,7 @@ impl AppState {
             model,
             clipboard_watch: self.clipboard_watch.load(Ordering::Relaxed),
             text_theme: self.text_theme.lock().unwrap().clone(),
+            ephemeral: self.ephemeral.load(Ordering::Relaxed),
         }
     }
 
@@ -177,7 +184,9 @@ fn get_initial_state(state: State<'_, Arc<AppState>>) -> InitialState {
         model: model_id,
         clipboard_watch: state.clipboard_watch.load(Ordering::Relaxed),
         text_theme: state.text_theme.lock().unwrap().clone(),
+        ephemeral: state.ephemeral.load(Ordering::Relaxed),
         agy_installed: find_agy().is_some(),
+        version: APP_VERSION.to_string(),
     }
 }
 
@@ -201,8 +210,8 @@ fn close_settings(app: AppHandle) {
 #[tauri::command]
 fn set_overlay_size(app: AppHandle, width: f64, height: f64) {
     if let Some(win) = app.get_webview_window("main") {
-        let w = width.clamp(44.0, 420.0);
-        let h = height.clamp(44.0, 260.0);
+        let w = width.clamp(36.0, 420.0);
+        let h = height.clamp(36.0, 260.0);
         let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)));
     }
 }
@@ -215,6 +224,7 @@ fn save_settings(
     effort: String,
     clipboard_watch: bool,
     text_theme: String,
+    ephemeral: bool,
 ) -> SettingsPayload {
     {
         let cat = state.catalogue.lock().unwrap();
@@ -248,10 +258,31 @@ fn save_settings(
         "dark".to_string()
     };
     *state.text_theme.lock().unwrap() = clean_theme;
+    state.ephemeral.store(ephemeral, Ordering::Relaxed);
 
     state.persist_config();
     state.emit_settings(&app);
     state.current_settings()
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> UpdateResult {
+    let res = tauri::async_runtime::spawn_blocking(check_and_install_update)
+        .await
+        .unwrap_or(UpdateResult {
+            ok: false,
+            updated: false,
+            message: "Erreur interne lors de la vérification.".to_string(),
+        });
+
+    if res.updated {
+        let app_clone = app.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(450));
+            app_clone.exit(0);
+        });
+    }
+    res
 }
 
 #[tauri::command]
@@ -322,20 +353,21 @@ fn capture_screen(app: AppHandle, state: State<'_, Arc<AppState>>) {
 fn start_global_hotkeys(app: AppHandle, state: Arc<AppState>) {
     use std::ptr::null_mut;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE,
+        RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 
-    const HOTKEY_TOGGLE: i32 = 1; // Alt + Space (afficher / masquer le rond)
+    const HOTKEY_TOGGLE: i32 = 1; // Ctrl + W (afficher / masquer le rond)
     const HOTKEY_CONFIG: i32 = 2; // Ctrl + M (configuration quand le rond est sur l'écran)
+    const VK_W: u32 = 0x57;
     const VK_M: u32 = 0x4D;
 
     thread::spawn(move || unsafe {
         let _ = RegisterHotKey(
             null_mut(),
             HOTKEY_TOGGLE,
-            MOD_ALT | MOD_NOREPEAT,
-            VK_SPACE as u32,
+            MOD_CONTROL | MOD_NOREPEAT,
+            VK_W,
         );
 
         let mut config_registered = false;
@@ -416,6 +448,7 @@ pub fn run() {
         effort: Mutex::new(eff),
         clipboard_watch: AtomicBool::new(cfg.clipboard_watch),
         text_theme: Mutex::new(cfg.text_theme),
+        ephemeral: AtomicBool::new(cfg.ephemeral),
         overlay_visible: AtomicBool::new(true),
         busy: AtomicBool::new(false),
         queued: AtomicUsize::new(0),
@@ -436,6 +469,7 @@ pub fn run() {
             close_settings,
             set_overlay_size,
             save_settings,
+            check_update,
             open_account,
             capture_screen
         ])
@@ -465,11 +499,14 @@ pub fn run() {
 
                     let model = state_worker.model.lock().unwrap().clone();
                     let effort = state_worker.effort.lock().unwrap().clone();
+                    let ephemeral = state_worker.ephemeral.load(Ordering::Relaxed);
                     let start = Instant::now();
 
                     let (ok, answer) = match item.payload {
-                        TaskPayload::Text(q) => ask_agy_text(&q, &model, Some(&effort)),
-                        TaskPayload::Image(path) => ask_agy_image(&path, &model, Some(&effort)),
+                        TaskPayload::Text(q) => ask_agy_text(&q, &model, Some(&effort), ephemeral),
+                        TaskPayload::Image(path) => {
+                            ask_agy_image(&path, &model, Some(&effort), ephemeral)
+                        }
                     };
 
                     let duration = start.elapsed().as_secs_f64();

@@ -47,6 +47,16 @@
 
           <label class="row toggle-row">
             <div class="row-text">
+              <span class="label">Discussion éphémère</span>
+              <span class="hint">Supprime la conversation agy après chaque réponse</span>
+            </div>
+            <input id="toggle-ephemeral" class="switch" type="checkbox" checked />
+          </label>
+
+          <div class="divider"></div>
+
+          <label class="row toggle-row">
+            <div class="row-text">
               <span class="label">Presse-papiers auto</span>
               <span class="hint">Répond aussi à Ctrl+C / Win+Shift+S</span>
             </div>
@@ -63,12 +73,23 @@
             <button id="btn-account" class="action-btn" type="button">Compte</button>
           </div>
           <div id="account-notice" class="notice hidden"></div>
+
+          <div class="divider"></div>
+
+          <div class="row">
+            <div class="row-text">
+              <span class="label">Mise à jour</span>
+              <span id="update-status" class="hint">Version actuelle : v3.1.0</span>
+            </div>
+            <button id="btn-update" class="action-btn" type="button">Mettre à jour</button>
+          </div>
+          <div id="update-notice" class="notice hidden"></div>
         </div>
 
         <div class="shortcuts">
           <div class="shortcut"><kbd>Clic rond</kbd><span>Capturer</span></div>
           <div class="shortcut"><kbd>Glisser</kbd><span>Déplacer</span></div>
-          <div class="shortcut"><kbd>Alt+Espace</kbd><span>Afficher / Masquer</span></div>
+          <div class="shortcut"><kbd>Ctrl+W</kbd><span>Afficher / Masquer</span></div>
           <div class="shortcut"><kbd>Ctrl+M</kbd><span>Configuration</span></div>
         </div>
       </main>

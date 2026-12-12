@@ -266,6 +266,11 @@ body {
   background: rgba(255, 255, 255, 0.16);
 }
 
+.action-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 .notice {
   font-size: 11px;
   line-height: 1.35;

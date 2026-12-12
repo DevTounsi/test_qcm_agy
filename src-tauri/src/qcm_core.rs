@@ -16,6 +16,8 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GITHUB_REPO: &str = "DevTounsi/test_qcm_agy";
 pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen-low";
 pub const DEFAULT_EFFORT: &str = "Low";
 pub const MIN_TEXT_LENGTH: usize = 6;
@@ -57,6 +59,10 @@ fn default_text_theme() -> String {
     "dark".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub model: String,
@@ -65,6 +71,8 @@ pub struct AppConfig {
     pub clipboard_watch: bool,
     #[serde(default = "default_text_theme")]
     pub text_theme: String,
+    #[serde(default = "default_true")]
+    pub ephemeral: bool,
 }
 
 impl Default for AppConfig {
@@ -74,6 +82,7 @@ impl Default for AppConfig {
             effort: DEFAULT_EFFORT.to_string(),
             clipboard_watch: false,
             text_theme: default_text_theme(),
+            ephemeral: true,
         }
     }
 }
@@ -648,12 +657,34 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(i32, String,
 #[derive(Deserialize)]
 struct AgyJsonResponse {
     response: Option<String>,
+    conversation_id: Option<String>,
+}
+
+fn cleanup_conversation_async(conv_id: String) {
+    if conv_id.trim().is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        let Some(agy_bin) = find_agy() else {
+            return;
+        };
+        let mut cmd = Command::new(agy_bin);
+        cmd.args(["conversations", "clean", "--yes", &conv_id])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .current_dir(std::env::temp_dir());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.status();
+    });
 }
 
 fn execute_agy(
     prompt: &str,
     model: &str,
     effort: Option<&str>,
+    ephemeral: bool,
     timeout_secs: u64,
     extra_args: &[&str],
     cwd: &Path,
@@ -712,6 +743,11 @@ fn execute_agy(
     }
 
     if let Ok(parsed) = serde_json::from_str::<AgyJsonResponse>(&stdout) {
+        if ephemeral {
+            if let Some(conv_id) = parsed.conversation_id {
+                cleanup_conversation_async(conv_id);
+            }
+        }
         if let Some(resp) = parsed.response {
             return Ok(resp);
         }
@@ -719,7 +755,12 @@ fn execute_agy(
     Ok(stdout)
 }
 
-pub fn ask_agy_text(question: &str, model: &str, effort: Option<&str>) -> (bool, String) {
+pub fn ask_agy_text(
+    question: &str,
+    model: &str,
+    effort: Option<&str>,
+    ephemeral: bool,
+) -> (bool, String) {
     let nums = extract_question_numbers(question);
     let is_multi = nums.len() >= 2;
     let has_letters = !is_multi && detect_letters(question);
@@ -736,7 +777,15 @@ pub fn ask_agy_text(question: &str, model: &str, effort: Option<&str>) -> (bool,
     };
 
     let prompt = format!("{system}\n\nQuestion :\n{}", question.trim());
-    match execute_agy(&prompt, model, effort, timeout, &[], &std::env::temp_dir()) {
+    match execute_agy(
+        &prompt,
+        model,
+        effort,
+        ephemeral,
+        timeout,
+        &[],
+        &std::env::temp_dir(),
+    ) {
         Ok(raw) => {
             let clean = if is_multi {
                 clean_multi_answer(&raw)
@@ -753,7 +802,12 @@ pub fn ask_agy_text(question: &str, model: &str, effort: Option<&str>) -> (bool,
     }
 }
 
-pub fn ask_agy_image(image_path: &Path, model: &str, effort: Option<&str>) -> (bool, String) {
+pub fn ask_agy_image(
+    image_path: &Path,
+    model: &str,
+    effort: Option<&str>,
+    ephemeral: bool,
+) -> (bool, String) {
     let dir = image_path
         .parent()
         .map(Path::to_path_buf)
@@ -768,6 +822,7 @@ pub fn ask_agy_image(image_path: &Path, model: &str, effort: Option<&str>) -> (b
         &prompt,
         model,
         effort,
+        ephemeral,
         90,
         &["--dangerously-skip-permissions", "--add-dir", &dir_str],
         &dir,
@@ -784,5 +839,206 @@ pub fn ask_agy_image(image_path: &Path, model: &str, effort: Option<&str>) -> (b
             }
         }
         Err(err) => (false, err),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateResult {
+    pub ok: bool,
+    pub updated: bool,
+    pub message: String,
+}
+
+fn parse_version_tuple(v: &str) -> (u32, u32, u32) {
+    let clean = v.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean.split('.').map(|s| {
+        s.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u32>()
+            .unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+#[derive(Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    assets: Vec<GitHubAsset>,
+}
+
+#[cfg(windows)]
+pub fn check_and_install_update() -> UpdateResult {
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let ps_fetch = format!(
+        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+         $ProgressPreference = 'SilentlyContinue'; \
+         Invoke-WebRequest -UseBasicParsing -Headers @{{'User-Agent'='QCM-Updater'}} -Uri '{}' | Select-Object -ExpandProperty Content",
+        url
+    );
+
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_fetch])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    let (code, stdout, stderr) = match run_with_timeout(cmd, Duration::from_secs(20)) {
+        Ok(res) => res,
+        Err(e) => {
+            return UpdateResult {
+                ok: false,
+                updated: false,
+                message: e,
+            }
+        }
+    };
+
+    if code != 0 {
+        let msg = if stderr.contains("404") {
+            "Aucune release publiée sur GitHub.".to_string()
+        } else {
+            "Impossible de contacter GitHub.".to_string()
+        };
+        return UpdateResult {
+            ok: false,
+            updated: false,
+            message: msg,
+        };
+    }
+
+    let release: GitHubRelease = match serde_json::from_str(&stdout) {
+        Ok(r) => r,
+        Err(_) => {
+            return UpdateResult {
+                ok: false,
+                updated: false,
+                message: "Réponse GitHub invalide.".to_string(),
+            }
+        }
+    };
+
+    let current_ver = parse_version_tuple(APP_VERSION);
+    let latest_ver = parse_version_tuple(&release.tag_name);
+    if latest_ver <= current_ver {
+        return UpdateResult {
+            ok: true,
+            updated: false,
+            message: format!("Déjà à jour (v{APP_VERSION})"),
+        };
+    }
+
+    let Some(asset) = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("qcm.exe"))
+    else {
+        return UpdateResult {
+            ok: false,
+            updated: false,
+            message: format!("Release {} sans fichier qcm.exe.", release.tag_name),
+        };
+    };
+
+    let current_exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => {
+            return UpdateResult {
+                ok: false,
+                updated: false,
+                message: "Chemin de l'exécutable introuvable.".to_string(),
+            }
+        }
+    };
+
+    let temp_exe = std::env::temp_dir().join(format!(
+        "qcm_update_{}.exe",
+        release.tag_name.trim_start_matches(['v', 'V'])
+    ));
+    let _ = fs::remove_file(&temp_exe);
+
+    let dl_url_esc = asset.browser_download_url.replace('\'', "''");
+    let temp_esc = temp_exe.to_string_lossy().replace('\'', "''");
+    let ps_dl = format!(
+        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+         $ProgressPreference = 'SilentlyContinue'; \
+         Invoke-WebRequest -UseBasicParsing -Headers @{{'User-Agent'='QCM-Updater'}} -Uri '{}' -OutFile '{}'",
+        dl_url_esc, temp_esc
+    );
+
+    let mut dl_cmd = Command::new("powershell");
+    dl_cmd
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_dl])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    match run_with_timeout(dl_cmd, Duration::from_secs(90)) {
+        Ok((0, _, _)) => {}
+        _ => {
+            let _ = fs::remove_file(&temp_exe);
+            return UpdateResult {
+                ok: false,
+                updated: false,
+                message: "Échec du téléchargement de la mise à jour.".to_string(),
+            };
+        }
+    }
+
+    let size = fs::metadata(&temp_exe).map(|m| m.len()).unwrap_or(0);
+    if size < 100_000 {
+        let _ = fs::remove_file(&temp_exe);
+        return UpdateResult {
+            ok: false,
+            updated: false,
+            message: "Fichier téléchargé invalide.".to_string(),
+        };
+    }
+
+    // Script détaché qui attend la fermeture, remplace qcm.exe et le relance
+    let dst_esc = current_exe.to_string_lossy().replace('\'', "''");
+    let ps_replace = format!(
+        "Start-Sleep -Milliseconds 900; \
+         for ($i = 0; $i -lt 15; $i++) {{ \
+           try {{ Copy-Item -Force '{}' '{}'; break }} catch {{ Start-Sleep -Milliseconds 300 }} \
+         }}; \
+         Remove-Item -Force '{}' -ErrorAction SilentlyContinue; \
+         Start-Process -FilePath '{}'",
+        temp_esc, dst_esc, temp_esc, dst_esc
+    );
+
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_replace])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+
+    UpdateResult {
+        ok: true,
+        updated: true,
+        message: format!("Mise à jour {} prête — redémarrage…", release.tag_name),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn check_and_install_update() -> UpdateResult {
+    UpdateResult {
+        ok: false,
+        updated: false,
+        message: "Mise à jour automatique disponible uniquement sur Windows.".to_string(),
     }
 }

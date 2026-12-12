@@ -4,16 +4,18 @@ Overlay flottant minimaliste **Liquid Glass** (Tauri v2 + WebView2) adapté pour
 
 ## Fonctionnalités
 
-- **Visuel minimaliste Liquid Glass** : rond discret de 28×28 px sur fond 100 % transparent, sans bordure ni barre de titre, déplaçable librement à la souris.
+- **Visuel minimaliste Liquid Glass** : rond discret de 21×21 px sur fond 100 % transparent, sans bordure ni barre de titre, déplaçable librement à la souris.
 - **Clic sur le rond** : masque temporairement l'overlay, capture tout l'écran, envoie l'image à `agy`, puis affiche uniquement la réponse juste à droite du rond.
 - **Glisser le rond** : déplace l'overlay où tu veux sur l'écran.
-- **`Alt + Espace`** : affiche ou masque instantanément le rond.
+- **`Ctrl + W`** : affiche ou masque instantanément le rond.
 - **`Ctrl + M`** *(quand le rond est affiché à l'écran)* : ouvre la **page de configuration** :
   - Choix du **modèle IA** (chargé dynamiquement depuis `agy models`).
   - Choix du **niveau d'effort** (`Low`, `Medium`, `High`, `XHigh`, `Max`).
   - **Couleur du texte** de réponse (`Noir` par défaut, ou `Blanc` pour fonds sombres).
+  - **Discussion éphémère** *(coché par défaut)* : supprime automatiquement la conversation `agy` après chaque réponse.
   - Option **Surveillance presse-papiers auto** (`Ctrl+C` / `Win+Shift+S`).
   - Bouton **Compte** pour se connecter à son compte Google via `agy`.
+  - Bouton **Mettre à jour** : vérifie les releases GitHub, télécharge la dernière version de `qcm.exe` et redémarre automatiquement.
   - **Sauvegarde automatique** dans `~/.qcm_agy_config.json` pour toutes les prochaines utilisations.
 - **Clic droit sur le rond** : menu rapide (`Configuration`, `Effacer la réponse`, `Quitter`).
 
