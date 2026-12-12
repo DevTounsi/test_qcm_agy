@@ -3,7 +3,7 @@ mod qcm_core;
 use qcm_core::{
     ask_agy_image, ask_agy_text, capture_fullscreen, clipboard_sequence_number, default_catalogue,
     find_agy, find_family_and_effort, list_agy_models, load_config, open_agy_login,
-    read_clipboard_content, save_config, Catalogue, ClipboardContent,
+    read_clipboard_content, save_config, AppConfig, Catalogue, ClipboardContent,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -27,8 +27,6 @@ struct TaskItem {
 struct StatusEvent {
     busy: bool,
     queued: usize,
-    paused: bool,
-    last_duration: Option<f64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -47,9 +45,12 @@ struct CatalogueEvent {
 }
 
 #[derive(Clone, Serialize)]
-struct NoticeEvent {
-    ok: bool,
-    message: String,
+struct SettingsPayload {
+    family: String,
+    effort: String,
+    model: String,
+    clipboard_watch: bool,
+    text_theme: String,
 }
 
 #[derive(Serialize)]
@@ -57,8 +58,9 @@ struct InitialState {
     catalogue: Catalogue,
     family: String,
     effort: String,
-    topmost: bool,
-    paused: bool,
+    model: String,
+    clipboard_watch: bool,
+    text_theme: String,
     agy_installed: bool,
 }
 
@@ -72,13 +74,13 @@ struct AppState {
     catalogue: Mutex<Catalogue>,
     model: Mutex<String>,
     effort: Mutex<String>,
-    topmost: AtomicBool,
-    paused: AtomicBool,
+    clipboard_watch: AtomicBool,
+    text_theme: Mutex<String>,
+    overlay_visible: AtomicBool,
     busy: AtomicBool,
     queued: AtomicUsize,
     counter: AtomicUsize,
     last_seq: AtomicU32,
-    last_duration: Mutex<Option<f64>>,
     capturing: AtomicBool,
     tx: mpsc::Sender<TaskItem>,
 }
@@ -86,12 +88,38 @@ struct AppState {
 impl AppState {
     fn emit_status(&self, app: &AppHandle) {
         let payload = StatusEvent {
-            busy: self.busy.load(Ordering::Relaxed),
+            busy: self.busy.load(Ordering::Relaxed) || self.capturing.load(Ordering::Relaxed),
             queued: self.queued.load(Ordering::Relaxed),
-            paused: self.paused.load(Ordering::Relaxed),
-            last_duration: *self.last_duration.lock().unwrap(),
         };
         let _ = app.emit("qcm:status", payload);
+    }
+
+    fn persist_config(&self) {
+        let cfg = AppConfig {
+            model: self.model.lock().unwrap().clone(),
+            effort: self.effort.lock().unwrap().clone(),
+            clipboard_watch: self.clipboard_watch.load(Ordering::Relaxed),
+            text_theme: self.text_theme.lock().unwrap().clone(),
+        };
+        save_config(&cfg);
+    }
+
+    fn current_settings(&self) -> SettingsPayload {
+        let cat = self.catalogue.lock().unwrap();
+        let model = self.model.lock().unwrap().clone();
+        let (family, effort) = find_family_and_effort(&cat, &model);
+        drop(cat);
+        SettingsPayload {
+            family,
+            effort,
+            model,
+            clipboard_watch: self.clipboard_watch.load(Ordering::Relaxed),
+            text_theme: self.text_theme.lock().unwrap().clone(),
+        }
+    }
+
+    fn emit_settings(&self, app: &AppHandle) {
+        let _ = app.emit("qcm:settings-updated", self.current_settings());
     }
 
     fn enqueue(&self, app: &AppHandle, payload: TaskPayload) {
@@ -117,6 +145,26 @@ impl AppState {
     }
 }
 
+fn show_settings_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+fn toggle_settings_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+        } else {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+    }
+}
+
 #[tauri::command]
 fn get_initial_state(state: State<'_, Arc<AppState>>) -> InitialState {
     let cat = state.catalogue.lock().unwrap().clone();
@@ -126,8 +174,9 @@ fn get_initial_state(state: State<'_, Arc<AppState>>) -> InitialState {
         catalogue: cat,
         family,
         effort,
-        topmost: state.topmost.load(Ordering::Relaxed),
-        paused: state.paused.load(Ordering::Relaxed),
+        model: model_id,
+        clipboard_watch: state.clipboard_watch.load(Ordering::Relaxed),
+        text_theme: state.text_theme.lock().unwrap().clone(),
         agy_installed: find_agy().is_some(),
     }
 }
@@ -138,54 +187,71 @@ fn close_app(app: AppHandle) {
 }
 
 #[tauri::command]
-fn minimize_app(app: AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.minimize();
+fn open_settings(app: AppHandle) {
+    show_settings_window(&app);
+}
+
+#[tauri::command]
+fn close_settings(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.hide();
     }
 }
 
 #[tauri::command]
-fn set_topmost(app: AppHandle, state: State<'_, Arc<AppState>>, topmost: bool) {
-    state.topmost.store(topmost, Ordering::Relaxed);
+fn set_overlay_size(app: AppHandle, width: f64, height: f64) {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_always_on_top(topmost);
+        let w = width.clamp(44.0, 420.0);
+        let h = height.clamp(44.0, 260.0);
+        let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)));
     }
 }
 
 #[tauri::command]
-fn set_paused(app: AppHandle, state: State<'_, Arc<AppState>>, paused: bool) {
-    state.paused.store(paused, Ordering::Relaxed);
-    state.emit_status(&app);
-}
-
-#[tauri::command]
-fn reset_counter(state: State<'_, Arc<AppState>>) {
-    state.counter.store(0, Ordering::Relaxed);
-    *state.last_duration.lock().unwrap() = None;
-}
-
-#[tauri::command]
-fn set_model_effort(
+fn save_settings(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     family: String,
     effort: String,
-) -> Option<(String, String)> {
-    let cat = state.catalogue.lock().unwrap();
-    let efforts = cat.get(&family)?;
-    let chosen_effort = if efforts.contains_key(&effort) {
-        effort
-    } else if efforts.contains_key("Medium") {
-        "Medium".to_string()
-    } else {
-        efforts.keys().next()?.clone()
-    };
-    let model_id = efforts.get(&chosen_effort)?.clone();
-    drop(cat);
+    clipboard_watch: bool,
+    text_theme: String,
+) -> SettingsPayload {
+    {
+        let cat = state.catalogue.lock().unwrap();
+        if let Some(efforts) = cat.get(&family) {
+            let chosen_effort = if efforts.contains_key(&effort) {
+                effort
+            } else if efforts.contains_key("Low") {
+                "Low".to_string()
+            } else if efforts.contains_key("Medium") {
+                "Medium".to_string()
+            } else {
+                efforts.keys().next().cloned().unwrap_or(effort)
+            };
+            if let Some(model_id) = efforts.get(&chosen_effort) {
+                *state.model.lock().unwrap() = model_id.clone();
+                *state.effort.lock().unwrap() = chosen_effort;
+            }
+        }
+    }
 
-    *state.model.lock().unwrap() = model_id.clone();
-    *state.effort.lock().unwrap() = chosen_effort.clone();
-    save_config(&model_id, &chosen_effort);
-    Some((model_id, chosen_effort))
+    let prev_watch = state.clipboard_watch.swap(clipboard_watch, Ordering::Relaxed);
+    if clipboard_watch && !prev_watch {
+        state
+            .last_seq
+            .store(clipboard_sequence_number(), Ordering::Relaxed);
+    }
+
+    let clean_theme = if text_theme == "light" {
+        "light".to_string()
+    } else {
+        "dark".to_string()
+    };
+    *state.text_theme.lock().unwrap() = clean_theme;
+
+    state.persist_config();
+    state.emit_settings(&app);
+    state.current_settings()
 }
 
 #[tauri::command]
@@ -195,48 +261,142 @@ fn open_account() -> AccountResponse {
 }
 
 #[tauri::command]
-fn read_clipboard_now(app: AppHandle, state: State<'_, Arc<AppState>>) {
-    let _ = state.process_current_clipboard(&app);
-    state
-        .last_seq
-        .store(clipboard_sequence_number(), Ordering::Relaxed);
-}
-
-#[tauri::command]
 fn capture_screen(app: AppHandle, state: State<'_, Arc<AppState>>) {
     if state.capturing.swap(true, Ordering::SeqCst) {
         return;
     }
+    state.emit_status(&app);
+
     let state_arc = Arc::clone(&state);
     thread::spawn(move || {
+        let settings_was_visible = app
+            .get_webview_window("settings")
+            .map(|w| w.is_visible().unwrap_or(false))
+            .unwrap_or(false);
+
         if let Some(win) = app.get_webview_window("main") {
-            let _ = win.set_always_on_top(false);
             let _ = win.hide();
         }
-        thread::sleep(Duration::from_millis(220));
+        if settings_was_visible {
+            if let Some(win) = app.get_webview_window("settings") {
+                let _ = win.hide();
+            }
+        }
 
+        thread::sleep(Duration::from_millis(220));
         let captured = capture_fullscreen();
 
-        if let Some(win) = app.get_webview_window("main") {
-            let _ = win.show();
-            let _ = win.set_always_on_top(state_arc.topmost.load(Ordering::Relaxed));
+        if state_arc.overlay_visible.load(Ordering::Relaxed) {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_always_on_top(true);
+            }
         }
+        if settings_was_visible {
+            if let Some(win) = app.get_webview_window("settings") {
+                let _ = win.show();
+            }
+        }
+
         state_arc.capturing.store(false, Ordering::SeqCst);
 
         match captured {
             Some(path) => state_arc.enqueue(&app, TaskPayload::Image(path)),
             None => {
+                state_arc.emit_status(&app);
                 let _ = app.emit(
-                    "qcm:notice",
-                    NoticeEvent {
-                        ok: false,
-                        message: "[erreur] Capture d'écran impossible.".to_string(),
+                    "qcm:result",
+                    ResultEvent {
+                        idx: 0,
+                        answer: "Erreur capture".to_string(),
+                        duration: 0.0,
+                        is_error: true,
                     },
                 );
             }
         }
     });
 }
+
+#[cfg(windows)]
+fn start_global_hotkeys(app: AppHandle, state: Arc<AppState>) {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+
+    const HOTKEY_TOGGLE: i32 = 1; // Alt + Space (afficher / masquer le rond)
+    const HOTKEY_CONFIG: i32 = 2; // Ctrl + M (configuration quand le rond est sur l'écran)
+    const VK_M: u32 = 0x4D;
+
+    thread::spawn(move || unsafe {
+        let _ = RegisterHotKey(
+            null_mut(),
+            HOTKEY_TOGGLE,
+            MOD_ALT | MOD_NOREPEAT,
+            VK_SPACE as u32,
+        );
+
+        let mut config_registered = false;
+        if state.overlay_visible.load(Ordering::Relaxed) {
+            config_registered =
+                RegisterHotKey(null_mut(), HOTKEY_CONFIG, MOD_CONTROL | MOD_NOREPEAT, VK_M) != 0;
+        }
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_HOTKEY {
+                match msg.wParam as i32 {
+                    HOTKEY_TOGGLE => {
+                        let now_visible = !state.overlay_visible.load(Ordering::Relaxed);
+                        state.overlay_visible.store(now_visible, Ordering::Relaxed);
+
+                        if now_visible {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_always_on_top(true);
+                            }
+                            if !config_registered {
+                                config_registered = RegisterHotKey(
+                                    null_mut(),
+                                    HOTKEY_CONFIG,
+                                    MOD_CONTROL | MOD_NOREPEAT,
+                                    VK_M,
+                                ) != 0;
+                            }
+                        } else {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.hide();
+                            }
+                            if let Some(win) = app.get_webview_window("settings") {
+                                let _ = win.hide();
+                            }
+                            if config_registered {
+                                let _ = UnregisterHotKey(null_mut(), HOTKEY_CONFIG);
+                                config_registered = false;
+                            }
+                        }
+                    }
+                    HOTKEY_CONFIG => {
+                        if state.overlay_visible.load(Ordering::Relaxed) {
+                            toggle_settings_window(&app);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let _ = UnregisterHotKey(null_mut(), HOTKEY_TOGGLE);
+        if config_registered {
+            let _ = UnregisterHotKey(null_mut(), HOTKEY_CONFIG);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn start_global_hotkeys(_app: AppHandle, _state: Arc<AppState>) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -254,13 +414,13 @@ pub fn run() {
         catalogue: Mutex::new(cat),
         model: Mutex::new(initial_model),
         effort: Mutex::new(eff),
-        topmost: AtomicBool::new(true),
-        paused: AtomicBool::new(false),
+        clipboard_watch: AtomicBool::new(cfg.clipboard_watch),
+        text_theme: Mutex::new(cfg.text_theme),
+        overlay_visible: AtomicBool::new(true),
         busy: AtomicBool::new(false),
         queued: AtomicUsize::new(0),
         counter: AtomicUsize::new(0),
         last_seq: AtomicU32::new(clipboard_sequence_number()),
-        last_duration: Mutex::new(None),
         capturing: AtomicBool::new(false),
         tx,
     });
@@ -272,16 +432,29 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_initial_state,
             close_app,
-            minimize_app,
-            set_topmost,
-            set_paused,
-            reset_counter,
-            set_model_effort,
+            open_settings,
+            close_settings,
+            set_overlay_size,
+            save_settings,
             open_account,
-            read_clipboard_now,
             capture_screen
         ])
         .setup(move |app| {
+            // Fermer la fenêtre de configuration la masque au lieu de la détruire
+            if let Some(settings_win) = app.get_webview_window("settings") {
+                let win_clone = settings_win.clone();
+                settings_win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = win_clone.hide();
+                    }
+                });
+            }
+
+            // Raccourcis globaux Windows : Alt+Espace (afficher/masquer) et Ctrl+M (configuration)
+            start_global_hotkeys(app.handle().clone(), Arc::clone(&state_setup));
+
+            // Worker agy
             let app_worker = app.handle().clone();
             let state_worker = Arc::clone(&state_setup);
             thread::spawn(move || {
@@ -300,7 +473,6 @@ pub fn run() {
                     };
 
                     let duration = start.elapsed().as_secs_f64();
-                    *state_worker.last_duration.lock().unwrap() = Some(duration);
                     state_worker.busy.store(false, Ordering::Relaxed);
 
                     let _ = app_worker.emit(
@@ -316,11 +488,12 @@ pub fn run() {
                 }
             });
 
+            // Surveillance presse-papiers (optionnelle, activable dans Ctrl+M)
             let app_clip = app.handle().clone();
             let state_clip = Arc::clone(&state_setup);
             thread::spawn(move || loop {
-                thread::sleep(Duration::from_millis(150));
-                if state_clip.paused.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(180));
+                if !state_clip.clipboard_watch.load(Ordering::Relaxed) {
                     continue;
                 }
                 let seq = clipboard_sequence_number();
@@ -333,6 +506,7 @@ pub fn run() {
                 }
             });
 
+            // Chargement dynamique des modèles disponibles depuis `agy models`
             let app_cat = app.handle().clone();
             let state_cat = Arc::clone(&state_setup);
             thread::spawn(move || {

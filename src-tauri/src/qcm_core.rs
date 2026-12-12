@@ -16,8 +16,8 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen-medium";
-pub const DEFAULT_EFFORT: &str = "Medium";
+pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen-low";
+pub const DEFAULT_EFFORT: &str = "Low";
 pub const MIN_TEXT_LENGTH: usize = 6;
 const DEFAULT_TIMEOUT_SECS: u64 = 45;
 const EFFORT_SUFFIXES: [&str; 5] = ["-low", "-medium", "-high", "-xhigh", "-max"];
@@ -37,19 +37,34 @@ Pour CHAQUE question, réponds sur une ligne au format exact `NUMERO: REPONSE` \
 (où REPONSE est uniquement la lettre majuscule si des options a/b/c/d sont présentes, \
 sinon la phrase exacte de la bonne réponse). Aucune autre ligne, aucun préfixe, aucun Markdown.";
 
-const SYSTEM_IMAGE: &str = "Tu es un moteur QCM silencieux. Utilise uniquement ton outil de lecture pour lire le fichier image indiqué, \
-repère la ou les questions visibles (ignore les menus/barres autour), puis n'explique rien.\n\
-- S'il y a UNE seule question : si les choix ont des lettres (A/B/C/D, a/b/c/d), \
-réponds UNIQUEMENT par la lettre majuscule ; sinon, réponds UNIQUEMENT par la phrase exacte de la bonne réponse.\n\
-- S'il y a PLUSIEURS questions numérotées, réponds sur des lignes au format exact `NUMERO: REPONSE`.\n\
-Aucun préfixe, aucune explication, aucun Markdown.";
+const SYSTEM_IMAGE: &str = "Tu es un assistant spécialisé dans la résolution de QCM.\n\
+La capture peut contenir UNE ou PLUSIEURS questions, avec ou sans numérotation, et les propositions peuvent avoir des lettres/chiffres (a, b, c, 1, 2...) OU AUCUN préfixe.\n\n\
+Règles strictes :\n\
+1. NE RÉPONDS QU'AUX QUESTIONS dont l'intégralité de l'énoncé ET l'intégralité des propositions sont complètement visibles à l'écran. Ignore totalement toute question ou proposition coupée.\n\
+2. Pour chaque bonne réponse :\n\
+   - Si un chiffre ou une lettre figure devant la proposition choisie (ex: 'a)', 'B.', '1.', '2)'), renvoie UNIQUEMENT cette lettre ou ce chiffre (ex: 'b' ou '2'), sans le texte qui suit. (Si plusieurs réponses sont bonnes pour une question, sépare-les par ', '.)\n\
+   - S'il n'y a RIEN (ni lettre ni chiffre) devant les propositions, renvoie la phrase entière de la bonne réponse.\n\
+3. Format de sortie :\n\
+   - S'il y a une seule question complète : renvoie uniquement la réponse.\n\
+   - S'il y a plusieurs questions complètes : renvoie une ligne par question sous la forme :\n\
+     Q1 : <réponse>\n\
+     Q2 : <réponse>\n\
+4. N'affiche AUCUNE réflexion, AUCUNE explication, AUCUNE phrase d'introduction ou de conclusion. Uniquement la ou les réponses.";
 
 pub type Catalogue = BTreeMap<String, BTreeMap<String, String>>;
+
+fn default_text_theme() -> String {
+    "dark".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub model: String,
     pub effort: String,
+    #[serde(default)]
+    pub clipboard_watch: bool,
+    #[serde(default = "default_text_theme")]
+    pub text_theme: String,
 }
 
 impl Default for AppConfig {
@@ -57,6 +72,8 @@ impl Default for AppConfig {
         Self {
             model: DEFAULT_MODEL.to_string(),
             effort: DEFAULT_EFFORT.to_string(),
+            clipboard_watch: false,
+            text_theme: default_text_theme(),
         }
     }
 }
@@ -91,13 +108,9 @@ pub fn load_config() -> AppConfig {
     AppConfig::default()
 }
 
-pub fn save_config(model: &str, effort: &str) {
+pub fn save_config(cfg: &AppConfig) {
     if let Some(path) = config_path() {
-        let cfg = AppConfig {
-            model: model.to_string(),
-            effort: effort.to_string(),
-        };
-        if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+        if let Ok(json) = serde_json::to_string_pretty(cfg) {
             let _ = fs::write(path, json);
         }
     }
@@ -741,21 +754,21 @@ pub fn ask_agy_text(question: &str, model: &str, effort: Option<&str>) -> (bool,
 }
 
 pub fn ask_agy_image(image_path: &Path, model: &str, effort: Option<&str>) -> (bool, String) {
-    static RE_MULTI_LINE: OnceLock<Regex> = OnceLock::new();
-    static RE_SINGLE_LET: OnceLock<Regex> = OnceLock::new();
-
     let dir = image_path
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir);
     let dir_str = dir.to_string_lossy().into_owned();
-    let prompt = format!("{SYSTEM_IMAGE}\n\nFichier image à analyser : {}", image_path.display());
+    let prompt = format!(
+        "Lis et analyse la capture d'écran située à : {}\n\n{SYSTEM_IMAGE}",
+        image_path.display()
+    );
 
     let result = execute_agy(
         &prompt,
         model,
         effort,
-        60,
+        90,
         &["--dangerously-skip-permissions", "--add-dir", &dir_str],
         &dir,
     );
@@ -764,27 +777,10 @@ pub fn ask_agy_image(image_path: &Path, model: &str, effort: Option<&str>) -> (b
     match result {
         Ok(raw) => {
             let text = strip_think_tags(&raw).trim().to_string();
-            let re_multi = RE_MULTI_LINE.get_or_init(|| {
-                Regex::new(r"(?i)^(?:Question\s+|Q\s*)?\d+\s*[:\.\-\)]\s*.+$").unwrap()
-            });
-            let multi_count = text
-                .lines()
-                .filter(|l| re_multi.is_match(l.trim()))
-                .count();
-            let re_let = RE_SINGLE_LET
-                .get_or_init(|| Regex::new(r"^[\(\[]?[A-Ha-h][\)\.\]]?$").unwrap());
-
-            let clean = if multi_count >= 2 {
-                clean_multi_answer(&text)
-            } else if re_let.is_match(text.trim()) {
-                clean_answer(&text, true)
+            if text.is_empty() {
+                (false, "—".to_string())
             } else {
-                clean_answer(&text, false)
-            };
-            if clean.is_empty() {
-                (false, "[erreur] Réponse vide.".to_string())
-            } else {
-                (true, clean)
+                (true, text)
             }
         }
         Err(err) => (false, err),

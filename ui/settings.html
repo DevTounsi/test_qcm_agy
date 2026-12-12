@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Configuration QCM</title>
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <div class="sheet">
+      <header class="header" data-tauri-drag-region>
+        <div class="header-left" data-tauri-drag-region>
+          <button id="btn-close" class="tl-close" type="button" title="Fermer (Échap)" aria-label="Fermer"></button>
+          <h1 class="title" data-tauri-drag-region>Configuration</h1>
+        </div>
+        <span id="save-badge" class="save-badge">Enregistré ✓</span>
+      </header>
+
+      <main class="content">
+        <div class="group">
+          <label class="field">
+            <span class="label">Modèle IA</span>
+            <select id="select-model" class="select"></select>
+          </label>
+
+          <div class="divider"></div>
+
+          <label class="field">
+            <span class="label">Effort de raisonnement</span>
+            <select id="select-effort" class="select"></select>
+          </label>
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <div class="row-text">
+              <span class="label">Couleur du texte</span>
+              <span class="hint">Texte affiché à droite du rond</span>
+            </div>
+            <div class="segmented" role="radiogroup" aria-label="Couleur du texte">
+              <button id="theme-dark" class="seg-btn active" type="button" data-theme="dark">Noir</button>
+              <button id="theme-light" class="seg-btn" type="button" data-theme="light">Blanc</button>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <label class="row toggle-row">
+            <div class="row-text">
+              <span class="label">Presse-papiers auto</span>
+              <span class="hint">Répond aussi à Ctrl+C / Win+Shift+S</span>
+            </div>
+            <input id="toggle-clipboard" class="switch" type="checkbox" />
+          </label>
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <div class="row-text">
+              <span class="label">Antigravity CLI (<code class="mono">agy</code>)</span>
+              <span id="agy-status" class="hint">Vérification…</span>
+            </div>
+            <button id="btn-account" class="action-btn" type="button">Compte</button>
+          </div>
+          <div id="account-notice" class="notice hidden"></div>
+        </div>
+
+        <div class="shortcuts">
+          <div class="shortcut"><kbd>Clic rond</kbd><span>Capturer</span></div>
+          <div class="shortcut"><kbd>Glisser</kbd><span>Déplacer</span></div>
+          <div class="shortcut"><kbd>Alt+Espace</kbd><span>Afficher / Masquer</span></div>
+          <div class="shortcut"><kbd>Ctrl+M</kbd><span>Configuration</span></div>
+        </div>
+      </main>
+
+      <footer class="footer">
+        <button id="btn-quit" class="ghost-btn danger" type="button">Quitter l'app</button>
+        <button id="btn-done" class="primary-btn" type="button">Terminé</button>
+      </footer>
+    </div>
+
+    <script src="settings.js"></script>
+  </body>
+</html>
